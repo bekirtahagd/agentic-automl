@@ -4,7 +4,9 @@ Agentic AutoML trainiert und vergleicht Klassifikationsmodelle für tabellarisch
 
 ## START AI Hackathon
 
-Das Projekt entstand für Case 3 des START AI Hackathons, den unser Team gewonnen hat. Die Aufgabe war, in der Nachschubplanung für jeden Artikel den zuständigen internen Ansprechpartner vorherzusagen. Im Hackathon-Lauf erreichte das ausgewählte XGBoost-Modell **99,14 % Macro-F1** auf 6.406 zurückgehaltenen, gelabelten Zeilen. Die Mehrheitsklassen-Baseline erreichte auf denselben Zeilen 5,00 %.
+Agentic AutoML wurde gemeinsam von Daniel Langwost, Matin Rahimi und Bekir Taha Gede für den Case 3 des START AI Hackathons entwickelt. Mit diesem Projekt haben wir den Hackathon gewonnen.
+
+Die Aufgabe war, in der Nachschubplanung für jeden Artikel den zuständigen internen Ansprechpartner vorherzusagen. Im Hackathon-Lauf erreichte das ausgewählte XGBoost-Modell **99,14 % Macro-F1** auf 6.406 zurückgehaltenen, gelabelten Zeilen. Die Mehrheitsklassen-Baseline erreichte auf denselben Zeilen 5,00 %.
 
 ## GUI starten
 
