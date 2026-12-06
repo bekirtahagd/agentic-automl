@@ -74,15 +74,16 @@ def build_profile(ing: IngestResult, types: dict[str, ColumnType], seed: int,
         test_rows = np.setdiff1d(ing.row_index, ing.row_index[dev_idx])
         raw = raw[~np.isin(ing.profile_index, test_rows)].reset_index(drop=True)
     feats = [c for c in raw.columns if c != target]
-    typed = Cleaner(types).parse(raw[feats])
+    normalized = raw[feats].apply(normalize)
+    typed = Cleaner(types).parse(normalized, normalized=True)
+    missing = normalized.isna()
+    del normalized
     y = raw[target].astype(str)
     n = len(raw)
     rng = np.random.default_rng(seed)
 
-    # ---------------- dataset
     counts = dict(sorted(ing.class_counts.items(), key=lambda kv: -kv[1]))
-    norm = raw[feats].apply(normalize)
-    miss_row = norm.isna().mean(axis=1)
+    miss_row = missing.mean(axis=1)
     ds = {
         "rows_seen": ing.n_rows_seen, "rows_labelled": ing.n_rows_labelled,
         "rows_kept": int(sum(ing.kept_counts.values())), "rows_target_missing": ing.n_target_missing,
@@ -91,17 +92,16 @@ def build_profile(ing: IngestResult, types: dict[str, ColumnType], seed: int,
         "imbalance_ratio": float(max(counts.values()) / max(min(counts.values()), 1)),
         "duplicate_row_share": float(raw.duplicated().mean()),
         "rows_mostly_missing_share": float((miss_row > 0.8).mean()),
-        "missing_share": float(norm.isna().to_numpy().mean()),
+        "missing_share": float(missing.to_numpy().mean()),
     }
 
-    # ---------------- per column
     sub_idx = rng.choice(n, min(n, config.STATS_SUBSAMPLE), replace=False) if n else np.array([], int)
     sub_idx.sort()
     cols: dict[str, dict[str, Any]] = {}
     hashes: dict[int, str] = {}
     for c in feats:
         s, ct = typed[c], types[c]
-        nonmiss = norm[c].notna()
+        nonmiss = ~missing[c]
         info: dict[str, Any] = {"type": ct.kind, "missing_share": round(float(s.isna().mean()), 4),
                                 "parse_failure_share": round(float((nonmiss & s.isna()).sum() / max(nonmiss.sum(), 1)), 4),
                                 "flags": list(ct.flags)}
@@ -160,7 +160,6 @@ def build_profile(ing: IngestResult, types: dict[str, ColumnType], seed: int,
                 info["entropy"] = round(float(-(shares * np.log2(shares)).sum()), 3)
         cols[c] = info
 
-    # ---------------- relation to the target
     yy = y.iloc[sub_idx]
     enc, discrete = _encode(typed.iloc[sub_idx], types)
     with warnings.catch_warnings():
@@ -190,7 +189,6 @@ def build_profile(ing: IngestResult, types: dict[str, ColumnType], seed: int,
         med = typed[c].astype("float64").groupby(y).median()
         per_class[c] = {str(k): _r(v) for k, v in med.items()}
 
-    # ---------------- redundant pairs
     pairs = []
     num_cols = [c for c in feats if types[c].is_numeric or types[c].kind == "datetime"][:200]
     if len(num_cols) > 1:
@@ -327,7 +325,6 @@ def _examples(raw: pd.DataFrame, target: str, k: int = config.PROFILE_EXAMPLE_RO
     return rows
 
 
-# ------------------------------------------------------------------------- rendering
 def render_profile(p: dict[str, Any]) -> str:
     """Compact text for the LLM: one line per column, details for selected columns."""
     ds = p["dataset"]

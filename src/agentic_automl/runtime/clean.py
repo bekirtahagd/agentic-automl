@@ -20,7 +20,6 @@ from .types import ColumnType, normalize, type_from_command
 
 OTHER = "__other__"
 EPOCH = pd.Timestamp("1970-01-01")
-ROW_DROP_OPS = ("drop_rows",)
 COMMAND_OPS = ("drop_column", "drop_rows", "set_type", "replace_values", "map_values",
                "handle_missing", "handle_outliers", "ordinal", "scaling")
 STRING_KINDS = ("categorical", "code", "text")
@@ -73,7 +72,6 @@ class Cleaner:
         self.log: list[dict[str, Any]] = []
         self.fitted = False
 
-    # ----------------------------------------------------------------- helpers
     def _note(self, action: str, column: str | None = None, **detail: Any) -> None:
         self.log.append({"action": action, "column": column, **detail})
 
@@ -90,13 +88,12 @@ class Cleaner:
                                                 c.get("format"), c.get("unit"))
             self._note("set_type", col, type=c["type"], reason=c.get("reason", ""))
 
-    # ----------------------------------------------------------------- parsing
-    def parse(self, raw: pd.DataFrame) -> pd.DataFrame:
+    def parse(self, raw: pd.DataFrame, *, normalized: bool = False) -> pd.DataFrame:
         out = {}
         for col, ct in self.types.items():
             if col in raw.columns:
-                out[col] = ct.parse(raw[col])
-            elif ct.kind == "datetime":  # a column missing in new data is all-missing, in its own type
+                out[col] = ct.parse(raw[col], normalized=normalized)
+            elif ct.kind == "datetime":
                 out[col] = pd.Series(pd.NaT, index=raw.index, dtype="datetime64[ns]")
             elif ct.is_numeric:
                 out[col] = pd.Series(np.nan, index=raw.index, dtype="float64")
@@ -104,9 +101,9 @@ class Cleaner:
                 out[col] = pd.Series(np.nan, index=raw.index, dtype=object)
         return pd.DataFrame(out, index=raw.index)
 
-    # ----------------------------------------------------------------- stateless value edits
     def _edit_values(self, df: pd.DataFrame) -> pd.DataFrame:
-        df = df.copy()
+        # Edits replace entire columns, so untouched columns can share their data.
+        df = df.copy(deep=False)
         for c in self.commands:
             col = c.get("column")
             if col not in df.columns:
@@ -153,18 +150,21 @@ class Cleaner:
             drop |= hit
         return drop
 
-    # ----------------------------------------------------------------- fit
     def fit(self, raw_or_typed: pd.DataFrame, typed: bool = False) -> pd.Series:
-        """Fit on training rows. Returns the boolean keep mask (row drops are training only)."""
+        """Fit on training rows and return the boolean keep mask."""
+        _, keep = self.fit_transform(raw_or_typed, typed=typed)
+        return keep
+
+    def fit_transform(self, raw_or_typed: pd.DataFrame, typed: bool = False
+                      ) -> tuple[pd.DataFrame, pd.Series]:
+        """Fit and return features for retained training rows, plus their keep mask."""
         df = raw_or_typed if typed else self.parse(raw_or_typed)
         self.log = [e for e in self.log if e["action"] == "set_type"]
         df = self._edit_values(df)
         keep = ~self._row_drop_mask(df)
         df = df[keep]
-        n = max(len(df), 1)
         keep_cols = set(self.roles.get("keep_columns") or [])
 
-        # ---- columns to drop
         drop: dict[str, str] = {}
         for col in self.roles.get("id_columns") or []:
             drop[col] = "ID column"
@@ -193,7 +193,6 @@ class Cleaner:
             self._note("drop_column", c, reason=r)
         cols = [c for c in df.columns if c not in self.dropped]
 
-        # ---- per-column fitted state
         self.clip: dict[str, tuple[float, float]] = {}
         for c in self._cmds("handle_outliers"):
             col = c.get("column")
@@ -270,13 +269,12 @@ class Cleaner:
         if sc:
             self.scaling = {"strategy": sc[-1].get("strategy", "standard"),
                             "overrides": sc[-1].get("overrides") or {}}
-        self.fitted = True
         X = self._features(df)
         self.feature_names = list(X.columns)
         self.cat_features = [c for c in X.columns if isinstance(X[c].dtype, pd.CategoricalDtype)]
-        return keep
+        self.fitted = True
+        return X, keep
 
-    # ----------------------------------------------------------------- transform
     def _features(self, df: pd.DataFrame) -> pd.DataFrame:
         out: dict[str, pd.Series] = {}
         for col in self.numeric_cols:
@@ -307,7 +305,7 @@ class Cleaner:
             d = df[col]
             out[f"{col}__year"] = d.dt.year.astype("float32")
             out[f"{col}__month"] = d.dt.month.astype("float32")
-            out[f"{col}__dow"] = d.dt.dayofweek.astype("float32")
+            out[f"{col}__dow"] = d.dt.day_of_week.astype("float32")
             out[f"{col}__days"] = ((d - EPOCH).dt.total_seconds() / 86400).astype("float32")
         for i, a in enumerate(self.diff_dates):
             for b in self.diff_dates[i + 1:]:
@@ -326,12 +324,6 @@ class Cleaner:
         df = self._edit_values(df)
         X = self._features(df)
         return X[self.feature_names]
-
-    def fit_transform(self, raw_or_typed: pd.DataFrame, typed: bool = False
-                      ) -> tuple[pd.DataFrame, pd.Series]:
-        df = raw_or_typed if typed else self.parse(raw_or_typed)
-        keep = self.fit(df, typed=True)
-        return self.transform(df[keep], typed=True), keep
 
     def summary(self) -> dict[str, Any]:
         types = {c: self.types[c].kind for c in self.types}
@@ -361,6 +353,9 @@ def is_row_id(s: pd.Series, ct: ColumnType) -> bool:
 def dry_run(commands: list[dict], types: dict[str, ColumnType], raw: pd.DataFrame,
             max_drop_share: float = 0.05) -> list[dict[str, Any]]:
     """Check each command against the profiling sample. Returns one report per command."""
+    if not commands:
+        return []
+
     reports = []
     types = dict(types)
     for cmd in commands:  # later commands see the overridden types
@@ -395,9 +390,9 @@ def dry_run(commands: list[dict], types: dict[str, ColumnType], raw: pd.DataFram
                     raise ValueError(f"only {rate:.0%} of values parse as {cmd['type']}")
             else:
                 c = Cleaner(types, [cmd], max_drop_share=max_drop_share)
-                edited = c._edit_values(base)
                 col_s = base[col]
                 if op in ("replace_values", "map_values"):
+                    edited = c._edit_values(base)
                     changed = ~((edited[col] == col_s) | (edited[col].isna() & col_s.isna()))
                     rep["rows_affected"] = int(changed.sum())
                     rep["examples"] = _examples(col_s[changed], edited[col][changed])

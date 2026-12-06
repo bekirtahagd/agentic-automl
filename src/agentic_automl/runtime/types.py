@@ -91,7 +91,7 @@ def _numeric_convention(vals: pd.Series) -> str:
 
 def _parse_number(s: pd.Series, decimal: str) -> pd.Series:
     pattern = RE_NUM_COMMA if decimal == "comma" else RE_NUM_DOT
-    ok = s.str.match(pattern).fillna(False) & s.str.contains(RE_HAS_DIGIT).fillna(False)
+    ok = s.str.match(pattern, na=False) & s.str.contains(RE_HAS_DIGIT, na=False)
     out = (_to_float_comma(s) if decimal == "comma" else _to_float_dot(s)).astype("float64")
     return out.where(ok)
 
@@ -149,7 +149,7 @@ def parse_datetime(s: pd.Series, params: dict[str, Any]) -> pd.Series:
         return pd.to_datetime(s, format=fmt, errors="coerce").astype("datetime64[ns]")
     dayfirst = params.get("dayfirst", True)
     for name, pat in DATE_PATTERNS.items():
-        m = s.str.match(pat).fillna(False)
+        m = s.str.match(pat, na=False)
         if not m.any():
             continue
         part = s[m]
@@ -240,7 +240,7 @@ def infer_type(raw: pd.Series, already_normalized: bool = False) -> ColumnType:
             return ColumnType("categorical", flags=["mixed_units"])
 
     # 6 datetime
-    matched = {k: vals.str.match(p).fillna(False) for k, p in DATE_PATTERNS.items()}
+    matched = {k: vals.str.match(p, na=False) for k, p in DATE_PATTERNS.items()}
     any_date = pd.concat(matched.values(), axis=1).any(axis=1)
     if _share(any_date) >= PARSE_SHARE:
         flags: list[str] = []

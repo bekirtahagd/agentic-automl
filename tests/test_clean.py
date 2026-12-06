@@ -53,6 +53,25 @@ def test_row_drops_are_training_only():
     assert len(cl.transform(df)) == 200                         # prediction keeps every row
 
 
+def test_fit_transform_reuses_cleaned_rows_without_mutating_input():
+    df = frame()
+    df.index = pd.RangeIndex(100, 100 + len(df))
+    commands = [
+        {"command": "replace_values", "column": "age", "values": [-999], "replacement": 25},
+        {"command": "drop_rows", "column": "age", "op": "==", "value": 25},
+        {"command": "map_values", "column": "city", "mapping": {"berlin": "Berlin"}},
+    ]
+    cleaner = Cleaner(types_of(df), commands, max_drop_share=0.2)
+    typed = cleaner.parse(df)
+    original = typed.copy(deep=True)
+
+    features, keep = cleaner.fit_transform(typed, typed=True)
+
+    np.testing.assert_array_equal(keep.to_numpy(), ~typed["age"].isin([-999, 25]).to_numpy())
+    pd.testing.assert_frame_equal(features, cleaner.transform(typed.loc[keep], typed=True))
+    pd.testing.assert_frame_equal(typed, original)
+
+
 def test_row_drop_over_five_percent_is_rejected():
     df = frame()
     cmd = {"command": "drop_rows", "column": "city", "op": "==", "value": "Berlin"}

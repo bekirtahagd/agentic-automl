@@ -171,7 +171,6 @@ def _run_pipeline(settings: Settings, progress_cb: Callable[[str, float, str], N
     if progress_cb:
         progress_cb(STAGES[0], 0.0, "")
 
-    # ------------------------------------------------------------ 1 ingest, types, split
     ing = ingest(s.train_path, s.target, max_train_rows=s.max_train_rows, profile_rows=s.profile_rows,
                  chunksize=s.chunksize, seed=s.seed, progress=detail)
     types = infer_types(ing.profile_raw, s.target)
@@ -250,7 +249,6 @@ def _run_pipeline(settings: Settings, progress_cb: Callable[[str, float, str], N
         memory_hits = store.search(terms, data_props, test_fingerprint=fingerprint)
         memory_lines = [memory_line(r) for r in memory_hits]
 
-    # ------------------------------------------------------------ 2 data decisions, cleaning
     stage("Cleaning data")
     feats = list(types)
     split_note = (f"The split is already fixed: {plan.order}" + (f" on {time_col}" if time_col else "") +
@@ -294,12 +292,13 @@ def _run_pipeline(settings: Settings, progress_cb: Callable[[str, float, str], N
     def make_fold(tr: np.ndarray, va: np.ndarray, tr_use: np.ndarray | None, va_use: np.ndarray | None
                   ) -> tuple[Fold, Cleaner]:
         cl = copy.deepcopy(template)
-        keep = cl.fit(typed.iloc[tr], typed=True).to_numpy()
-        rows = tr[keep]
+        X_tr, keep = cl.fit_transform(typed.iloc[tr], typed=True)
+        rows = tr[keep.to_numpy()]
         if tr_use is not None:
-            rows = rows[np.isin(rows, tr_use)]
+            sampled = np.isin(rows, tr_use)
+            rows, X_tr = rows[sampled], X_tr.iloc[sampled]
         va_rows = va if va_use is None else va_use
-        fold = Fold(cl.transform(typed.iloc[rows], typed=True), y[rows], w_all[rows],
+        fold = Fold(X_tr, y[rows], w_all[rows],
                     cl.transform(typed.iloc[va_rows], typed=True), y[va_rows], w_all[va_rows],
                     cl.cat_features, cl.categories, cl.scaling)
         return fold, cl
@@ -314,7 +313,6 @@ def _run_pipeline(settings: Settings, progress_cb: Callable[[str, float, str], N
     id_column = next((c for c in roles.get("id_columns") or [] if c in types), None) or next(
         (c for c, r in cleaner0.dropped.items() if r.startswith("row ID")), None)
 
-    # ------------------------------------------------------------ 3 model choice
     stage("Choosing models")
     f0 = folds[0]
     num_feats = [c for c in f0.X_tr.columns if c not in f0.cat_features]
@@ -371,7 +369,6 @@ def _run_pipeline(settings: Settings, progress_cb: Callable[[str, float, str], N
                                           "search_space": sp.space, "custom_code": sp.custom.source if sp.custom else None,
                                           "notes": sp.notes} for sp in specs])
 
-    # ------------------------------------------------------------ 4 tuning
     stage("Tuning models")
     limit_s = s.max_minutes * 60 if s.max_minutes else None
     refit_est = 0.1 * limit_s if limit_s else 0.0
@@ -460,7 +457,6 @@ def _run_pipeline(settings: Settings, progress_cb: Callable[[str, float, str], N
                                      "selection_rule_pick": auto, "chosen": chosen_name, "rule": chosen_rule,
                                      "chosen_by": chosen_by})
 
-    # ------------------------------------------------------------ 5 test once, final refit
     stage("Final training")
     fparams = final_params(chosen_name, chosen["best_params"], chosen.get("best_iteration"))
     fparams = {kk: (tuple(v) if isinstance(v, list) else v) for kk, v in fparams.items()}
@@ -471,11 +467,12 @@ def _run_pipeline(settings: Settings, progress_cb: Callable[[str, float, str], N
     else:  # one model on the whole cross-validation pool, then the single test evaluation
         detail("training on the cross-validation rows for the test evaluation")
         test_cleaner = copy.deepcopy(template)
-        keep = test_cleaner.fit(typed.iloc[plan.pool], typed=True).to_numpy()
-        rows = plan.pool[keep]
-        test_model, _ = fit_model(spec.entry, fparams, test_cleaner.transform(typed.iloc[rows], typed=True),
+        X_pool, keep = test_cleaner.fit_transform(typed.iloc[plan.pool], typed=True)
+        rows = plan.pool[keep.to_numpy()]
+        test_model, _ = fit_model(spec.entry, fparams, X_pool,
                                   y[rows], w_all[rows], k, test_cleaner.cat_features, test_cleaner.categories,
                                   test_cleaner.scaling, seed=s.seed, build_model=build, prepare=prep)
+        del X_pool
     X_te = test_cleaner.transform(typed.iloc[test_idx], typed=True)
     y_te, w_te = y[test_idx], ing.weights[test_idx]
     p_te = test_model.predict_proba(X_te)
@@ -492,8 +489,8 @@ def _run_pipeline(settings: Settings, progress_cb: Callable[[str, float, str], N
     detail("final training on all labelled rows", 0.9)
     t_refit = time.time()
     final_cleaner = copy.deepcopy(template)
-    keep = final_cleaner.fit(typed, typed=True).to_numpy()
-    X_all = final_cleaner.transform(typed[keep], typed=True)
+    X_all, keep_mask = final_cleaner.fit_transform(typed, typed=True)
+    keep = keep_mask.to_numpy()
     final_model, _ = fit_model(spec.entry, fparams, X_all, y[keep], ing.weights[keep], k,
                                final_cleaner.cat_features, final_cleaner.categories, final_cleaner.scaling,
                                seed=s.seed, build_model=build, prepare=prep)
@@ -506,7 +503,6 @@ def _run_pipeline(settings: Settings, progress_cb: Callable[[str, float, str], N
     stage_times[state["stage"]] = stage_times.get(state["stage"], 0.0) + time.time() - state["t"]
     runtime = time.time() - t_run
 
-    # ------------------------------------------------------------ report + memory
     notes = list(notes) + [nn for nn in llm.notes if nn not in notes]
     if limit_s and runtime > limit_s * 1.05:
         notes.append(f"The run took {runtime / 60:.1f} minutes, longer than the limit of {s.max_minutes:g} "
