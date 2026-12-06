@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentic-automl"
+version = "0.1.0"
+description = "One LLM agent decides, deterministic code computes: tabular classification from a CSV"
+requires-python = ">=3.10"
+dependencies = [
+    "pandas>=2.2", "numpy", "scikit-learn>=1.6", "scipy", "lightgbm", "xgboost", "catboost",
+    "optuna", "pydantic>=2", "openai>=1.0", "joblib", "pyyaml", "pyarrow", "streamlit",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+automl = "agentic_automl.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
